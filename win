@@ -1,0 +1,215 @@
+#!/bin/bash
+
+# winrun - Ejecuta programas .exe con Proton desde terminal
+# Uso: winrun [ruta_al_archivo.exe] [opciones]
+
+# Configuración
+STEAM_DIR="$HOME/.steam/steam"
+PROTON_VERSION="Proton - Experimental" # Cambia según tu versión instalada
+
+# Buscar Proton automáticamente si no se encuentra en la ruta predeterminada
+find_proton() {
+	if [ -d "$STEAM_DIR/steamapps/common/$PROTON_VERSION" ]; then
+		echo "$STEAM_DIR/steamapps/common/$PROTON_VERSION"
+	elif [ -d "$STEAM_DIR/root/compatibilitytools.d/" ]; then
+		# Buscar versiones de Proton en compatibilitytools.d
+		local proton_path=$(find "$STEAM_DIR/root/compatibilitytools.d/" -name "*Proton*" -type d | head -1)
+		if [ -n "$proton_path" ]; then
+			echo "$proton_path"
+			PROTON_VERSION=$(basename "$proton_path")
+		else
+			echo "No se encontró Proton en compatibilitytools.d"
+			return 1
+		fi
+	else
+		echo "No se encontró el directorio de Steam"
+		return 1
+	fi
+}
+
+# Función para mostrar ayuda
+show_help() {
+	echo "Uso: winrun [OPCIONES] <ruta_al_archivo.exe>"
+	echo ""
+	echo "Opciones:"
+	echo "  -h, --help          Muestra esta ayuda"
+	echo "  -v, --version       Muestra la versión de Proton a usar"
+	echo "  -p, --proton VERSIÓN Especifica la versión de Proton a usar"
+	echo "  --prefix RUTA       Especifica el prefijo de Wine (default: ~/.wine)"
+	echo "  --no-prefix         Ejecuta sin prefijo de Wine persistente"
+	echo "  --steam-dir RUTA    Especifica el directorio de Steam"
+	echo "  --list-proton       Lista las versiones de Proton disponibles"
+	echo ""
+	echo "Ejemplos:"
+	echo "  winrun juego.exe"
+	echo "  winrun --proton \"Proton 8.0\" programa.exe"
+	echo "  winrun --prefix ~/.wine_custom app.exe"
+}
+
+# Función para listar Proton disponible
+list_proton_versions() {
+	echo "Versiones de Proton disponibles:"
+	echo ""
+
+	# Buscar en steamapps/common
+	if [ -d "$STEAM_DIR/steamapps/common" ]; then
+		echo "En steamapps/common/:"
+		find "$STEAM_DIR/steamapps/common" -name "*Proton*" -type d | while read dir; do
+			echo "  $(basename "$dir")"
+		done
+	fi
+
+	# Buscar en compatibilitytools.d
+	if [ -d "$STEAM_DIR/root/compatibilitytools.d" ]; then
+		echo ""
+		echo "En compatibilitytools.d/:"
+		find "$STEAM_DIR/root/compatibilitytools.d" -name "*Proton*" -type d | while read dir; do
+			echo "  $(basename "$dir")"
+		done
+	fi
+}
+
+# Variables por defecto
+WINE_PREFIX="$HOME/.wine"
+EXE_FILE=""
+CUSTOM_PROTON=""
+TEMP_PREFIX=false
+
+# Procesar argumentos
+while [[ $# -gt 0 ]]; do
+	case $1 in
+	-h | --help)
+		show_help
+		exit 0
+		;;
+	-v | --version)
+		echo "winrun v1.0"
+		echo "Versión de Proton configurada: $PROTON_VERSION"
+		exit 0
+		;;
+	-p | --proton)
+		CUSTOM_PROTON="$2"
+		shift 2
+		;;
+	--prefix)
+		WINE_PREFIX="$2"
+		shift 2
+		;;
+	--no-prefix)
+		TEMP_PREFIX=true
+		WINE_PREFIX=$(mktemp -d)
+		shift
+		;;
+	--steam-dir)
+		STEAM_DIR="$2"
+		shift 2
+		;;
+	--list-proton)
+		list_proton_versions
+		exit 0
+		;;
+	-*)
+		echo "Opción desconocida: $1"
+		show_help
+		exit 1
+		;;
+	*)
+		if [ -z "$EXE_FILE" ]; then
+			EXE_FILE="$1"
+		else
+			echo "Demasiados argumentos"
+			show_help
+			exit 1
+		fi
+		shift
+		;;
+	esac
+done
+
+# Verificar si se proporcionó un archivo .exe
+if [ -z "$EXE_FILE" ]; then
+	echo "Error: Debes especificar un archivo .exe"
+	show_help
+	exit 1
+fi
+
+# Verificar si el archivo existe
+if [ ! -f "$EXE_FILE" ]; then
+	echo "Error: El archivo '$EXE_FILE' no existe"
+	exit 1
+fi
+
+# Verificar si es un archivo .exe
+if [[ "$EXE_FILE" != *.exe ]]; then
+	echo "Advertencia: '$EXE_FILE' no parece ser un archivo .exe"
+	read -p "¿Continuar de todos modos? (s/N): " confirm
+	if [[ ! "$confirm" =~ ^[SsYy]$ ]]; then
+		exit 1
+	fi
+fi
+
+# Usar versión personalizada de Proton si se especificó
+if [ -n "$CUSTOM_PROTON" ]; then
+	PROTON_VERSION="$CUSTOM_PROTON"
+fi
+
+# Buscar Proton
+echo "Buscando Proton: $PROTON_VERSION..."
+PROTON_PATH=$(find_proton)
+
+if [ $? -ne 0 ]; then
+	echo "Error: No se pudo encontrar Proton"
+	echo "Verifica que:"
+	echo "  1. Steam esté instalado"
+	echo "  2. Proton esté instalado"
+	echo "  3. La ruta de Steam sea correcta (actual: $STEAM_DIR)"
+	echo ""
+	echo "Puedes especificar la ruta con --steam-dir"
+	exit 1
+fi
+
+echo "Proton encontrado en: $PROTON_PATH"
+
+# Configurar variables de entorno necesarias
+export STEAM_COMPAT_CLIENT_INSTALL_PATH="$STEAM_DIR"
+export STEAM_COMPAT_DATA_PATH="$WINE_PREFIX"
+
+# Crear directorio para el prefijo si no existe y no es temporal
+if [ "$TEMP_PREFIX" = false ] && [ ! -d "$WINE_PREFIX" ]; then
+	echo "Creando prefijo de Wine en: $WINE_PREFIX"
+	mkdir -p "$WINE_PREFIX"
+fi
+
+# Obtener la ruta absoluta del ejecutable
+EXE_PATH=$(realpath "$EXE_FILE")
+EXE_DIR=$(dirname "$EXE_PATH")
+
+echo ""
+echo "=== Configuración ==="
+echo "Ejecutable:    $EXE_PATH"
+echo "Directorio:    $EXE_DIR"
+echo "Proton:        $PROTON_VERSION"
+echo "Prefijo Wine:  $WINE_PREFIX"
+if [ "$TEMP_PREFIX" = true ]; then
+	echo "               (prefijo temporal - se eliminará después)"
+fi
+echo "====================="
+echo ""
+
+# Ejecutar con Proton
+echo "Ejecutando con Proton..."
+cd "$EXE_DIR"
+
+"$PROTON_PATH/proton" run "$EXE_PATH"
+
+EXIT_CODE=$?
+
+# Limpiar prefijo temporal si se usó
+if [ "$TEMP_PREFIX" = true ]; then
+	echo "Limpiando prefijo temporal..."
+	rm -rf "$WINE_PREFIX"
+fi
+
+echo "Ejecución finalizada con código: $EXIT_CODE"
+exit $EXIT_CODE
+
